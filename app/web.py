@@ -239,6 +239,31 @@ def create_app(test_config: dict | None = None) -> Flask:
                     actor=_actor(), detail="queue state preserved")
         return jsonify(status=_status(app)), 202
 
+    @app.post("/api/collector/unlock")
+    def unlock_collector():
+        _require_csrf()
+        config = _config(app)
+        payload = request.get_json(silent=True) or {}
+        if payload.get("confirmed") is not True:
+            return jsonify(error="Confirm the stop details before unlocking."), 400
+        halt_path = Path(config.halt_file)
+        halt_info = _read_halt(halt_path)
+        if halt_info is None:
+            return jsonify(error="Collector is not halted."), 409
+        if payload.get("halt_time") != halt_info["time"]:
+            return jsonify(error="Another hard stop was recorded since you loaded the page. Review and confirm again."), 409
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        archived = halt_path.with_name(f"{halt_path.name}.unlocked-{stamp}")
+        suffix = 1
+        while archived.exists():
+            archived = halt_path.with_name(f"{halt_path.name}.unlocked-{stamp}-{suffix}")
+            suffix += 1
+        halt_path.rename(archived)
+        store = Store(app.config["DB_PATH"])
+        store.audit("bulk_control", "unlocked", local_modified=True,
+                    actor=_actor(), detail=halt_info["reason"] or None)
+        return jsonify(status=_status(app)), 200
+
     @app.errorhandler(HTTPException)
     def http_error(exc: HTTPException):
         if request.path.startswith("/api/"):
@@ -271,19 +296,32 @@ def _status(app: Flask) -> dict:
     running, bulk = _runtime_bulk_state(app, store)
     day = today(config)
     scalar = lambda sql, args=(): db.execute(sql, args).fetchone()[0]
+    halt_info = _read_halt(Path(config.halt_file))
     return {
         "catalogue_rows": scalar("SELECT COUNT(*) FROM local_catalogue"),
         "requests_used": scalar("SELECT COALESCE((SELECT used FROM daily_counter WHERE day=?),0)", (day,)),
         "daily_cap": config.daily_cap,
         "pending_reviews": scalar("SELECT COUNT(*) FROM review_item WHERE status='pending'"),
         "staged": _accepted_unexported(db),
-        "halted": Path(config.halt_file).exists(),
+        "halted": halt_info is not None,
+        "halt_time": halt_info["time"] if halt_info else None,
+        "halt_reason": halt_info["reason"] if halt_info else None,
         "collector_running": running,
         "bulk_approved": app.config["BULK_APPROVED"],
         "bulk": bulk,
         "queue": {row["status"]: row["n"] for row in db.execute(
             "SELECT status, COUNT(*) n FROM queue GROUP BY status")},
         "collected_rows": scalar("SELECT COUNT(*) FROM product"),
+    }
+
+
+def _read_halt(halt_path: Path) -> dict | None:
+    if not halt_path.exists():
+        return None
+    lines = halt_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return {
+        "time": lines[0].strip() if lines else "",
+        "reason": "\n".join(lines[1:]).strip() if len(lines) > 1 else "",
     }
 
 

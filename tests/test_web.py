@@ -256,3 +256,101 @@ def test_status_reconciles_stale_bulk_state(client, tmp_path):
     assert status["bulk"]["state"] == "failed"
     assert status["bulk"]["pid"] is None
     assert not (tmp_path / "STOP_REQUESTED").exists()
+
+
+def _setup_halt(web, tmp_path, content="2026-12-08T08:15:00+00:00\nHTTP 403 from NCPR\n"):
+    halt_path = tmp_path / "HALTED"
+    halt_path.write_text(content, encoding="utf-8")
+    runtime = SimpleNamespace(
+        daily_cap=80,
+        halt_file=str(halt_path),
+        lock_file=str(tmp_path / "collector.lock"),
+        stop_file=str(tmp_path / "STOP_REQUESTED"),
+    )
+    web.application.config["NCPR_CONFIG"] = runtime
+    return halt_path
+
+
+def test_status_reports_halt_time_and_reason(client, tmp_path):
+    web, _ = client
+    runtime = SimpleNamespace(
+        daily_cap=80,
+        halt_file=str(tmp_path / "HALTED"),
+        lock_file=str(tmp_path / "collector.lock"),
+        stop_file=str(tmp_path / "STOP_REQUESTED"),
+    )
+    web.application.config["NCPR_CONFIG"] = runtime
+    clear = web.get("/api/status").json
+    assert clear["halted"] is False
+    assert clear["halt_time"] is None
+    assert clear["halt_reason"] is None
+
+    _setup_halt(web, tmp_path)
+    halted = web.get("/api/status").json
+    assert halted["halted"] is True
+    assert halted["halt_time"] == "2026-12-08T08:15:00+00:00"
+    assert halted["halt_reason"] == "HTTP 403 from NCPR"
+
+
+def test_unlock_renames_halted_file_and_audits(client, tmp_path):
+    web, path = client
+    halt_path = _setup_halt(web, tmp_path)
+    token = csrf(web)
+
+    res = web.post(
+        "/api/collector/unlock",
+        json={"confirmed": True, "halt_time": "2026-12-08T08:15:00+00:00"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert res.status_code == 200
+    assert res.json["status"]["halted"] is False
+    assert not halt_path.exists()
+    archived = list(tmp_path.glob("HALTED.unlocked-*"))
+    assert len(archived) == 1
+    assert "HTTP 403 from NCPR" in archived[0].read_text(encoding="utf-8")
+
+    db = sqlite3.connect(path)
+    audit = db.execute(
+        "SELECT operation, outcome, detail FROM audit_event ORDER BY event_id DESC LIMIT 1"
+    ).fetchone()
+    assert audit == ("bulk_control", "unlocked", "HTTP 403 from NCPR")
+
+
+def test_unlock_validation_and_conflict_guards(client, tmp_path):
+    web, _ = client
+    halt_path = _setup_halt(web, tmp_path)
+
+    # Missing CSRF
+    assert web.post(
+        "/api/collector/unlock",
+        json={"confirmed": True, "halt_time": "2026-12-08T08:15:00+00:00"},
+    ).status_code == 403
+
+    token = csrf(web)
+
+    # Missing confirmed=True
+    res = web.post(
+        "/api/collector/unlock",
+        json={"halt_time": "2026-12-08T08:15:00+00:00"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert res.status_code == 400
+    assert halt_path.exists()
+
+    # Stale stop time
+    res = web.post(
+        "/api/collector/unlock",
+        json={"confirmed": True, "halt_time": "2026-12-03T08:00:00+00:00"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert res.status_code == 409
+    assert halt_path.exists()
+
+    # Not halted -> 409
+    halt_path.unlink()
+    res = web.post(
+        "/api/collector/unlock",
+        json={"confirmed": True, "halt_time": "2026-12-08T08:15:00+00:00"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert res.status_code == 409

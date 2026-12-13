@@ -27,6 +27,14 @@
   </header>
 
   <main>
+    <section class="halt-banner" data-halt-banner hidden role="alert" aria-live="polite">
+      <div class="halt-copy">
+        <strong>SOAP requests halted</strong>
+        <p><span data-halt-time></span> · <span data-halt-reason></span></p>
+      </div>
+      <button class="quiet-button halt-unlock" type="button" data-halt-unlock>Unlock</button>
+    </section>
+
     <section class="status-strip" aria-label="Operational status">
       <div><span>Local catalogue</span><strong data-catalogue-count>{{ status.catalogue_rows }}</strong></div>
       <div><span>Requests today</span><strong><b data-used>{{ status.requests_used }}</b> / {{ status.daily_cap or "unlimited" }}</strong></div>
@@ -150,6 +158,23 @@
       <label class="confirm-check"><input type="checkbox" data-bulk-confirm><span>I reviewed the request count and confirm written NCPR bulk/rate approval is on file.</span></label>
       <p class="dialog-warning">Stopping preserves completed results and remaining queue items. It does not undo requests already sent.</p>
       <div class="dialog-actions"><button class="quiet-button" value="cancel">Cancel</button><button class="primary-button" type="button" data-bulk-confirm-start disabled>Start bulk scrape · <span data-bulk-confirm-count>0</span> requests</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="bulk-dialog halt-dialog" data-halt-dialog aria-labelledby="halt-dialog-title">
+    <form method="dialog">
+      <div class="dialog-heading">
+        <div><h2 id="halt-dialog-title">Unlock collector</h2><p>Unlocking archives the hard-stop marker so the collector can resume on its next check.</p></div>
+        <button class="dialog-close" value="cancel" aria-label="Close unlock dialog">Close</button>
+      </div>
+      <dl class="halt-facts">
+        <div><dt>Stop time</dt><dd data-halt-dialog-time></dd></div>
+        <div><dt>Reason</dt><dd data-halt-dialog-reason></dd></div>
+      </dl>
+      <p class="dialog-warning halt-403-warning" data-halt-403-warning hidden>HTTP 403/429 stop: access may have been withdrawn. Ask NCPR to confirm allowlist status before unlocking.</p>
+      <p class="halt-note">Unlocking sends no request to NCPR and does not start the collector itself. The service on the server checks every 5 minutes and starts by itself inside the 08:00–20:00 window.</p>
+      <label class="confirm-check"><input type="checkbox" data-halt-confirm><span>I reviewed the stop time and reason and confirm it is safe to unlock.</span></label>
+      <div class="dialog-actions"><button class="quiet-button" value="cancel">Cancel</button><button class="primary-button" type="button" data-halt-confirm-unlock disabled>Unlock collector</button></div>
     </form>
   </dialog>
 
